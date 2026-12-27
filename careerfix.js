@@ -91,7 +91,7 @@
       // Roster entries are NUMERIC ds_map ids at runtime (not JS objects).
       if (q == null || q === -4) continue;
       if (typeof q === 'number' && !window.ds_exists(q, 1)) continue;
-      const key = fingerprint(q);
+      const key = q; // only the exact same player entry counts as a duplicate
       const prev = kept.get(key);
       if (prev === undefined) { kept.set(key, i); continue; }
       const prevMap = value(prev), qCareer = !!window.ds_map_find_value(q, 'rb_career');
@@ -103,7 +103,7 @@
     if (kill.length) {
       try {
         const d = document.createElement('div');
-        d.textContent = 'careerfix v10: removed ' + kill.length + ' duplicate player cards. Your roster is repaired.';
+        d.textContent = 'careerfix: removed ' + kill.length + ' duplicate player cards. Your roster is repaired.';
         d.style.cssText = 'position:fixed;left:10%;right:10%;top:12px;z-index:2147483647;background:#000d;color:#fff;border:2px solid #fff;padding:10px;font:14px sans-serif;text-align:center';
         document.body.append(d);
         setTimeout(() => d.remove(), 8000);
