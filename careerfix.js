@@ -48,7 +48,7 @@
       } catch (e) { console.warn('[careerfix]', e); }
       return interested.apply(this, arguments);
     };
-    window.CareerFix = 'v10';
+    window.CareerFix = 'v15';
     clearInterval(wait);
   }, 500);
 })();
@@ -91,13 +91,28 @@
       // Roster entries are NUMERIC ds_map ids at runtime (not JS objects).
       if (q == null || q === -4) continue;
       if (typeof q === 'number' && !window.ds_exists(q, 1)) continue;
-      const key = q; // only the exact same player entry counts as a duplicate
+      // IDENTITY GUARD: only a fully-identifiable player may ever count as a
+      // dupe. An entry with no name/position (mid-init, wrong map type, draft
+      // scrub) fingerprints as all-empty — treating those as duplicates of
+      // each other deleted random real players. Skip them untouched.
+      const fname = window.ds_map_find_value(q, 'fname');
+      const lname = window.ds_map_find_value(q, 'lname');
+      const pos = window.ds_map_find_value(q, 'position');
+      if (fname == null || lname == null || pos == null ||
+          (String(fname) === '' && String(lname) === '')) continue;
+      const key = fingerprint(q);
       const prev = kept.get(key);
       if (prev === undefined) { kept.set(key, i); continue; }
       const prevMap = value(prev), qCareer = !!window.ds_map_find_value(q, 'rb_career');
       const prevCareer = !!window.ds_map_find_value(prevMap, 'rb_career');
       if (qCareer && !prevCareer) { kill.push(prev); kept.set(key, i); }
       else kill.push(i);
+    }
+    // SAFETY CAP: a repair that would wipe more than a quarter of the roster
+    // is a misfire, not a repair — abort and leave everything alone.
+    if (kill.length > size / 4) {
+      console.warn('[careerfix] dedupe aborted: would delete ' + kill.length + '/' + size + ' roster entries — too many, leaving the roster alone');
+      return false;
     }
     for (let k = kill.length - 1; k >= 0; k--) window.ds_list_delete(list, kill[k]);
     if (kill.length) {
@@ -243,7 +258,106 @@
         const s = C.state(m);
         if (s && Number(s.school) !== Number(m.gmlmyteam_id)) { s.school = Number(m.gmlmyteam_id); C.save(s, m); }
         console.log('[careerfix] fixture list belonged to the old school — rebuilt from the schedule');
+        try {
+          const d = document.createElement('div');
+          d.textContent = 'careerfix v11: repaired your save — the schedule now follows your new school. Check the ROSTER screen.';
+          d.style.cssText = 'position:fixed;left:10%;right:10%;top:12px;z-index:2147483647;background:#000d;color:#fff;border:2px solid #fff;padding:10px;font:14px sans-serif;text-align:center';
+          document.body.append(d);
+          setTimeout(() => d.remove(), 8000);
+        } catch (_) {}
       } catch (e) { console.warn('[careerfix] transfer heal', e); }
     }, 3000);
+  }, 500);
+})();
+
+/* ---- Transfer portal every year (community request) ----------------
+ * Native rule: the portal only opens when a coach leaves, the coach sours,
+ * you ride the bench or you outgrow the school — and career transfers are
+ * capped. Now: after any season, the portal is always open. Native reasons
+ * keep their story text; otherwise a generic 'outgrown' card runs. Final
+ * year of eligibility still goes to the draft (the draft flow owns it).
+ * ------------------------------------------------------------------- */
+(function () {
+  'use strict';
+  function arm(L) {
+    if (!L || typeof L.portalReason !== 'function' || L.__portalEveryYear) return false;
+    const native = L.portalReason;
+    L.portalReason = function (s, k, ctx) {
+      try {
+        const reason = native.call(this, s, k, ctx);
+        if (reason) return reason;
+        if (ctx && Number(ctx.eligibility) <= 1) return null;
+        return 'open';
+      } catch (_) { return native.call(this, s, k, ctx); }
+    };
+    L.__portalEveryYear = true;
+    console.log('[careerfix] transfer portal: open after every season');
+    return true;
+  }
+  if (arm(window.RBC27CareerLife)) return;
+  let tries = 0;
+  const wait = setInterval(() => {
+    if (tries++ > 100) { clearInterval(wait); return; }
+    if (arm(window.RBC27CareerLife)) clearInterval(wait);
+  }, 200);
+})();
+
+/* ---- Player card + stat reports show the career HUD's real GPA ------
+ * The profile card converts the legacy native percent_grade (0-100 school
+ * grade) into GPA, but the career mod tracks its own s.gpa (library nights,
+ * dean's list, suspension checks). The two never sync, so the card said
+ * 2.7 while the HUD said 3.5+. Every GPA display funnels through two
+ * functions — s_gpa_from_percent_grade (the profile card, pmap via the
+ * screen instance) and s_gpa_string ($gpa templates in reports/texts,
+ * pmap as argument2). Override both, ONLY for the career player's own map
+ * (identity check against the roster's state-keyed map), so teammates and
+ * CPU players keep native grades.
+ * ------------------------------------------------------------------- */
+(() => {
+  const wait = setInterval(() => {
+    const C = window.RBC27Career;
+    if (!C || typeof C.qb !== 'function' || typeof C.state !== 'function') return;
+    const nativeConv = window.gml_Script_s_gpa_from_percent_grade;
+    const nativeStr = window.gml_Script_s_gpa_string;
+    if (typeof nativeConv !== 'function' || typeof nativeStr !== 'function') return;
+    clearInterval(wait);
+    const careerGpa = pmap => {
+      try {
+        const m = C.master?.();
+        if (!m || pmap == null) return null;
+        const qb = C.qb(m);
+        // Identity normally works, but the card's map can be a content clone
+        // of the roster map — so also accept any map carrying the career
+        // player marker.
+        let marked = false;
+        try { marked = !!(window.ds_map_find_value && window.ds_map_find_value(pmap, 'rb_player_career') != null); } catch (_) {}
+        if (!marked && (!qb || pmap !== qb)) return null;
+        const s = C.state(m);
+        return s && typeof s.gpa === 'number' ? Math.round(s.gpa * 10) / 10 : null;
+      } catch (_) { return null; }
+    };
+    const fmt = g => (typeof window.string_format === 'function' ?
+      window.string_format(g, 1, 1) : g.toFixed(1));
+    const conv = function (_inst, _other, grade) {
+      try {
+        const g = careerGpa(_inst && _inst.gmlpmap);
+        if (g != null) return g;
+      } catch (e) { console.warn('[careerfix] gpa card', e); }
+      return nativeConv.apply(this, arguments);
+    };
+    const str = function (_inst, _other, pmap) {
+      try {
+        const g = careerGpa(pmap);
+        if (g != null) return fmt(g);
+      } catch (e) { console.warn('[careerfix] gpa string', e); }
+      return nativeStr.apply(this, arguments);
+    };
+    const patch = (native, wrapped) => {
+      const scripts = window.JSON_game?.Scripts;
+      if (Array.isArray(scripts)) scripts.forEach((f, i) => { if (f === native) scripts[i] = wrapped; });
+      return wrapped;
+    };
+    window.gml_Script_s_gpa_from_percent_grade = patch(nativeConv, conv);
+    window.gml_Script_s_gpa_string = patch(nativeStr, str);
   }, 500);
 })();
